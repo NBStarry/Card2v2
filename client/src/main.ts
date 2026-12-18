@@ -12,6 +12,7 @@ import {
   type SavedSession,
 } from "./net/client.js";
 import { escapeHtml, renderCardBackHtml, renderCardHtml } from "./ui/cards.js";
+import { classifyPlayFx, renderFxOverlay, type ActiveFx } from "./ui/fx.js";
 import {
   renderClashHistoryModal,
   renderRoundOverModal,
@@ -68,13 +69,19 @@ class Card2v2App {
   private seatEmotes = new Map<Seat, ActiveEmote>();
   private toasts: ToastItem[] = [];
   private nextToastId = 1;
-  private fxBanner: { text: string; variant: "bomb" | "rocket" | "finish"; key: number } | null = null;
+  private activeFx: ActiveFx | null = null;
   private fxTimer: number | null = null;
 
   // Pointer slide-to-select state (zero full re-render while dragging)
   private dragActive = false;
   private dragMode: "select" | "deselect" = "select";
   private dragTouched = new Set<string>();
+
+  // Dealing animation state (prevents mid-deal DOM resets when bots submit clash cards)
+  private dealingActive = false;
+  private dealEndTimer: number | null = null;
+  private dealTickTimers: number[] = [];
+  private lastDealtRoundKey = "";
 
   constructor(root: HTMLElement) {
     this.root = root;
@@ -149,18 +156,46 @@ class Card2v2App {
       }
     }
 
+    // Trigger dealing animation once per new round entering clash (when human hasn't submitted yet)
+    const roundKey = `${next.roomCode}:${next.roundNumber}`;
+    if (
+      next.phase === "clash" &&
+      !next.clash.submitted[next.mySeat] &&
+      this.lastDealtRoundKey !== roundKey
+    ) {
+      this.lastDealtRoundKey = roundKey;
+      this.startDealAnimation();
+      this.render();
+      return;
+    }
+
+    // If deal animation is currently running during clash, keep state updated silently so CSS fly-in never resets
+    if (this.dealingActive) {
+      if (next.phase !== "clash") {
+        this.stopDealAnimation();
+      } else {
+        return;
+      }
+    }
+
     // Audio + FX cues on state deltas
     if (prev) {
       if (prev.phase !== "clash_reveal" && next.phase === "clash_reveal") {
         sfx.playClashFlip();
       }
-      if (next.trick && (!prev.trick || prev.trick.seat !== next.trick.seat || prev.trick.cards.map((c) => c.id).join(",") !== next.trick.cards.map((c) => c.id).join(","))) {
-        if (next.trick.pattern.type === "ROCKET") {
-          sfx.playRocket();
-          this.triggerFx(next.trick.pattern.length === 4 ? "👑 天王炸！" : "⚡ 王炸！", "rocket");
-        } else if (next.trick.pattern.type === "BOMB") {
-          sfx.playBomb();
-          this.triggerFx(`💣 炸弹 · ${formatPatternDetail(next.trick.pattern).replace("炸弹 · ", "")}`, "bomb");
+      const newTrickPlayed =
+        next.trick &&
+        (!prev.trick ||
+          prev.trick.seat !== next.trick.seat ||
+          prev.trick.cards.map((c) => c.id).join(",") !== next.trick.cards.map((c) => c.id).join(","));
+
+      if (newTrickPlayed && next.trick) {
+        const actorName = next.seats[next.trick.seat]?.nickname ?? `座位${next.trick.seat + 1}`;
+        const prevPat = prev.trick?.pattern ?? null;
+        const fx = classifyPlayFx(next.trick.pattern, prevPat, actorName);
+        if (fx) {
+          this.triggerFx(fx);
+          this.playFxSound(fx.kind);
         } else {
           sfx.playCard();
         }
@@ -172,7 +207,14 @@ class Card2v2App {
         const newlyFinished = next.finishOrder[next.finishOrder.length - 1];
         const place = next.finishOrder.length as 1 | 2 | 3 | 4;
         const name = next.seats[newlyFinished]?.nickname ?? `座位${newlyFinished + 1}`;
-        this.triggerFx(`🎉 ${name} 拿下${formatPlaceLabel(place)}！`, "finish");
+        this.triggerFx({
+          kind: "finish",
+          title: `🎉 ${name} 拿下${formatPlaceLabel(place)}！`,
+          subtitle: place === 1 ? "率先清光全部手牌！" : "成功跑出本局",
+          durationMs: 1500,
+          key: Date.now() + Math.random(),
+        });
+        sfx.playWin();
       }
 
       if (next.phase === "playing" && next.currentSeat === next.mySeat && prev.currentSeat !== next.mySeat) {
@@ -190,6 +232,42 @@ class Card2v2App {
     this.render();
   }
 
+  private startDealAnimation(): void {
+    this.stopDealAnimation();
+    this.dealingActive = true;
+    const totalMs = 1420;
+    const tickCount = 14;
+    for (let i = 0; i < tickCount; i++) {
+      const t = window.setTimeout(() => {
+        if (!this.dealingActive) return;
+        sfx.playDealTick(i);
+        const dealtCount = Math.min(27, Math.round(((i + 1) / tickCount) * 27));
+        document.querySelectorAll<HTMLElement>("[data-deal-counter]").forEach((el) => {
+          el.textContent = `🂠 ${dealtCount}`;
+        });
+        const progressEl = document.getElementById("deal-progress-text");
+        if (progressEl) {
+          progressEl.textContent = `正在逆时针发牌 · ${dealtCount} / 27 张`;
+        }
+      }, 60 + i * 88);
+      this.dealTickTimers.push(t);
+    }
+    this.dealEndTimer = window.setTimeout(() => {
+      this.stopDealAnimation();
+      this.render();
+    }, totalMs);
+  }
+
+  private stopDealAnimation(): void {
+    this.dealingActive = false;
+    if (this.dealEndTimer !== null) {
+      window.clearTimeout(this.dealEndTimer);
+      this.dealEndTimer = null;
+    }
+    for (const t of this.dealTickTimers) window.clearTimeout(t);
+    this.dealTickTimers = [];
+  }
+
   private handleEmote(seat: Seat, text: string): void {
     const expiresAt = Date.now() + 2800;
     this.seatEmotes.set(seat, { text, expiresAt });
@@ -203,14 +281,49 @@ class Card2v2App {
     }, 2850);
   }
 
-  private triggerFx(text: string, variant: "bomb" | "rocket" | "finish"): void {
+  private playFxSound(kind: ActiveFx["kind"]): void {
+    switch (kind) {
+      case "supreme_rocket":
+        sfx.playSupremeRocket();
+        break;
+      case "rocket":
+        sfx.playRocket();
+        break;
+      case "bomb":
+        sfx.playBomb();
+        break;
+      case "heavy_cannon":
+        sfx.playHeavyCombo();
+        break;
+      case "airplane":
+        sfx.playAirplane();
+        break;
+      case "straight":
+        sfx.playStraight();
+        break;
+      case "consecutive_pairs":
+        sfx.playConsecutivePairs();
+        break;
+      case "four_with":
+        sfx.playFourWith();
+        break;
+      case "kicker_counter":
+        sfx.playKickerCounter();
+        break;
+      default:
+        sfx.playCard();
+        break;
+    }
+  }
+
+  private triggerFx(fx: ActiveFx): void {
     if (this.fxTimer !== null) window.clearTimeout(this.fxTimer);
-    this.fxBanner = { text, variant, key: Date.now() };
+    this.activeFx = fx;
     this.fxTimer = window.setTimeout(() => {
-      this.fxBanner = null;
+      this.activeFx = null;
       this.fxTimer = null;
       this.render();
-    }, 1400);
+    }, fx.durationMs);
   }
 
   private showToast(text: string, isError = false): void {
@@ -458,6 +571,8 @@ class Card2v2App {
         break;
       }
       case "leave-room": {
+        this.stopDealAnimation();
+        this.lastDealtRoundKey = "";
         this.client.send({ type: "leave_room" });
         this.state = null;
         this.savedSession = null;
@@ -467,18 +582,25 @@ class Card2v2App {
         this.render();
         break;
       }
+      case "skip-deal": {
+        if (this.dealingActive) {
+          this.stopDealAnimation();
+          this.render();
+        }
+        break;
+      }
       case "copy-invite": {
         if (!this.state) return;
         const url = new URL(window.location.href);
         url.searchParams.set("room", this.state.roomCode);
-        const text = `开封菜杯扑克周赛 2v2！房间号 ${this.state.roomCode}，点击直达：${url.toString()}`;
+        const text = `来打 2V2 扑克游戏！房间号 ${this.state.roomCode}，点击直达：${url.toString()}`;
         void this.copyToClipboard(text, `已复制房间 ${this.state.roomCode} 邀请链接`);
         break;
       }
       case "copy-report": {
         if (!this.state) return;
         const report = buildWeeklyReportText(this.state);
-        void this.copyToClipboard(report, "已复制周赛战报到剪贴板");
+        void this.copyToClipboard(report, "已复制对局战报到剪贴板");
         break;
       }
       case "toggle-bot": {
@@ -671,9 +793,7 @@ class Card2v2App {
     }
 
     const modalHtml = this.renderActiveModal();
-    const fxHtml = this.fxBanner
-      ? `<div class="fx-banner fx-banner--${this.fxBanner.variant}" data-fx="${this.fxBanner.key}">${escapeHtml(this.fxBanner.text)}</div>`
-      : "";
+    const fxHtml = renderFxOverlay(this.activeFx);
 
     this.root.innerHTML = `${bodyHtml}${modalHtml}${fxHtml}<div id="toast-layer" class="toast-container"></div>`;
     this.renderToasts();
@@ -702,8 +822,8 @@ class Card2v2App {
       <div class="landing-card">
         <div class="brand-crest">
           <div class="brand-emblem">♠</div>
-          <span class="brand-kicker">KFC CUP WEEKLY POKER · V1.0.1</span>
-          <h1 class="brand-title">开封菜杯扑克周赛</h1>
+          <span class="brand-kicker">2V2 POKER · ONLINE V1.0.1</span>
+          <h1 class="brand-title">2V2 扑克游戏</h1>
           <p class="brand-sub">两副牌 108 张 · 秘密拼点分阵营 · PC & 手机线上联机</p>
         </div>
 
@@ -762,7 +882,7 @@ class Card2v2App {
       </div>
       <div class="top-bar__right">
         ${clashPeekBtn}
-        <button class="pill-btn" data-action="open-scoreboard" title="周赛榜">🏆<span class="hide-xs"> 周赛榜</span></button>
+        <button class="pill-btn" data-action="open-scoreboard" title="积分榜">🏆<span class="hide-xs"> 积分榜</span></button>
         <button class="pill-btn pill-btn--gold" data-action="open-rules" title="规则 1.0.1">📖<span class="hide-xs"> 规则</span></button>
         <button class="icon-btn" data-action="toggle-sound" title="${sfx.isMuted() ? "开启音效" : "静音"}">${sfx.isMuted() ? "🔇" : "🔊"}</button>
         <button class="pill-btn pill-btn--exit" data-action="leave-room">退出</button>
@@ -822,7 +942,7 @@ class Card2v2App {
       <main class="lobby-content">
         <div class="lobby-hero">
           <h1>房间 ${escapeHtml(state.roomCode)} · 等待发牌</h1>
-          <p>分享邀请链接给好友，或添加 AI 补齐 4 席即可开启开封菜杯扑克周赛（规则 1.0.1）</p>
+          <p>分享邀请链接给好友，或添加人机补齐 4 席即可开始 2V2 扑克游戏（规则 1.0.1）</p>
         </div>
 
         <div class="lobby-seats-grid">${seatCards}</div>
@@ -861,19 +981,23 @@ class Card2v2App {
         </div>`
       : "";
 
-    const centerContent = isClash
-      ? this.renderClashStage(state)
-      : state.phase === "playing" && !state.trick && state.currentSeat !== null
-        ? `<div class="free-lead-callout">
-            ${
-              state.currentSeat === state.mySeat
-                ? "✨ 新一轮自由领出 · 轮到你先出牌"
-                : `新一轮 · 等待 ${escapeHtml(state.seats[state.currentSeat]?.nickname ?? `座位${state.currentSeat + 1}`)} 领出`
-            }
-          </div>`
-        : "";
+    const centerContent = this.dealingActive
+      ? this.renderDealingStage(state)
+      : isClash
+        ? this.renderClashStage(state)
+        : state.phase === "playing" && !state.trick && state.currentSeat !== null
+          ? `<div class="free-lead-callout">
+              ${
+                state.currentSeat === state.mySeat
+                  ? "✨ 新一轮自由领出 · 轮到你先出牌"
+                  : `新一轮 · 等待 ${escapeHtml(state.seats[state.currentSeat]?.nickname ?? `座位${state.currentSeat + 1}`)} 领出`
+              }
+            </div>`
+          : "";
 
-    return `<div class="table-shell">
+    const shakeClass = this.activeFx?.shake ? `table-shake--${this.activeFx.shake}` : "";
+
+    return `<div class="table-shell ${shakeClass}">
       ${this.renderTopBar(state)}
 
       <main class="table-arena ${isClash ? "is-clash-mode" : "is-play-mode"}">
@@ -921,7 +1045,9 @@ class Card2v2App {
     const statusBadge =
       finishedRank !== null
         ? `<span class="finished-badge">${formatPlaceLabel(finishedRank)}</span>`
-        : `<span class="card-count-pill ${count <= 3 && state.phase === "playing" ? "is-low" : ""}">🂠 ${count}</span>`;
+        : this.dealingActive
+          ? `<span class="card-count-pill is-dealing-count" data-deal-counter="1">🂠 0</span>`
+          : `<span class="card-count-pill ${count <= 3 && state.phase === "playing" ? "is-low" : ""}">🂠 ${count}</span>`;
 
     const actionDisplay = this.renderSeatPlaySlot(state, seat, isTurn, pos);
 
@@ -969,7 +1095,7 @@ class Card2v2App {
 
     const labelText = isActiveTrick ? formatPatternDetail(pattern) : formatPatternName(pattern);
 
-    return `<div class="played-cluster played-cluster--${align} ${isActiveTrick ? "is-active-trick" : "is-stale-play"}">
+    return `<div class="played-cluster played-cluster--${align} played-from--${align} ${isActiveTrick ? "is-active-trick" : "is-stale-play"}">
       <div class="played-rows">${fanRowsHtml}</div>
       <span class="pattern-tag ${isActiveTrick ? "pattern-tag--active" : ""}">
         ${isActiveTrick ? "当前最大 · " : ""}${escapeHtml(labelText)}
@@ -977,7 +1103,38 @@ class Card2v2App {
     </div>`;
   }
 
+  private renderDealingStage(state: RoomStateView): string {
+    const dirs = ["bottom", "right", "top", "left"] as const;
+    const flyers = Array.from({ length: 20 }, (_, i) => {
+      const dir = dirs[i % 4];
+      const delay = i * 54;
+      const rot = ((i % 5) - 2) * 7;
+      return `<div class="deal-fly-card deal-fly--${dir}" style="--fly-delay:${delay}ms;--fly-rot:${rot}deg;">
+        <div class="pcard pcard--mini pcard--back">
+          <div class="pcard__back-frame"><span class="pcard__back-mark">♠</span></div>
+        </div>
+      </div>`;
+    }).join("");
+
+    return `<div class="deal-stage" data-action="skip-deal" title="点击可跳过发牌动画">
+      <div class="deal-deck-wrap">
+        <div class="deal-deck-shadow"></div>
+        <div class="deal-deck-layer deal-deck-layer--3">${renderCardBackHtml("clash")}</div>
+        <div class="deal-deck-layer deal-deck-layer--2">${renderCardBackHtml("clash")}</div>
+        <div class="deal-deck-layer deal-deck-layer--1">${renderCardBackHtml("clash", "108张")}</div>
+        ${flyers}
+      </div>
+      <div class="deal-banner">
+        <span class="deal-banner__round">第 ${Math.max(1, state.roundNumber)} 局</span>
+        <span id="deal-progress-text" class="deal-banner__text">正在逆时针发牌 · 0 / 27 张</span>
+      </div>
+    </div>`;
+  }
+
   private renderSeatPlaySlot(state: RoomStateView, seat: Seat, isTurn: boolean, pos: "left" | "top" | "right"): string {
+    if (this.dealingActive) {
+      return `<div class="seat-play-slot seat-play-slot--${pos}"></div>`;
+    }
     if (state.phase === "clash") {
       const done = state.clash.submitted[seat];
       return `<div class="seat-play-slot seat-play-slot--${pos}">
@@ -1071,6 +1228,9 @@ class Card2v2App {
   }
 
   private renderActionStripInner(state: RoomStateView): string {
+    if (this.dealingActive) {
+      return `<div class="preview-bar"><span class="preview-pill preview-pill--bomb">🃏 洗牌发牌中，请稍候...</span></div>`;
+    }
     if (state.phase === "clash") {
       const done = state.clash.submitted[state.mySeat];
       const [selectedId] = [...this.selectedIds];
@@ -1167,8 +1327,10 @@ class Card2v2App {
         : [sortedHand];
 
     const interactive =
-      (state.phase === "clash" && !state.clash.submitted[state.mySeat]) || state.phase === "playing";
+      !this.dealingActive &&
+      ((state.phase === "clash" && !state.clash.submitted[state.mySeat]) || state.phase === "playing");
 
+    let dealCursor = 0;
     const handHtml = rows
       .map((row) => {
         if (!row.length) return "";
@@ -1182,14 +1344,16 @@ class Card2v2App {
 
         return `<div class="hand-row" style="--card-overlap:${overlap}px;">
           ${row
-            .map((card) =>
-              renderCardHtml(card, {
+            .map((card) => {
+              const idx = dealCursor++;
+              return renderCardHtml(card, {
                 size: "hand",
                 selected: this.selectedIds.has(card.id),
                 interactive,
                 badgeText: state.phase === "clash" && state.clash.myCardId === card.id ? "已扣" : undefined,
-              }),
-            )
+                dealIndex: this.dealingActive ? idx : undefined,
+              });
+            })
             .join("")}
         </div>`;
       })

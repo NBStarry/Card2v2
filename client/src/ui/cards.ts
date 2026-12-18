@@ -29,6 +29,7 @@ export interface CardRenderOptions {
   highlight?: boolean;
   interactive?: boolean;
   badgeText?: string;
+  dealIndex?: number;
 }
 
 export function renderCardHtml(card: Card, opts: CardRenderOptions = {}): string {
@@ -43,9 +44,12 @@ export function renderCardHtml(card: Card, opts: CardRenderOptions = {}): string
     opts.dimmed ? "is-dimmed" : "",
     opts.highlight ? "is-highlight" : "",
     opts.interactive ? "is-interactive" : "",
+    opts.dealIndex !== undefined ? "is-dealing" : "",
   ]
     .filter(Boolean)
     .join(" ");
+
+  const styleAttr = opts.dealIndex !== undefined ? ` style="--deal-idx:${opts.dealIndex};"` : "";
 
   const rankText = isJoker
     ? `<span class="pcard__joker-vert">${card.suit === "BJ" ? "大<br>王" : "小<br>王"}</span>`
@@ -60,7 +64,7 @@ export function renderCardHtml(card: Card, opts: CardRenderOptions = {}): string
 
   const badge = opts.badgeText ? `<span class="pcard__badge">${escapeHtml(opts.badgeText)}</span>` : "";
 
-  return `<div class="${classes}" data-card-id="${escapeHtml(card.id)}" role="${opts.interactive ? "button" : "img"}" aria-label="${escapeHtml(
+  return `<div class="${classes}"${styleAttr} data-card-id="${escapeHtml(card.id)}" role="${opts.interactive ? "button" : "img"}" aria-label="${escapeHtml(
     isJoker ? (card.suit === "BJ" ? "大王" : "小王") : `${suitSym}${RANK_LABEL[card.rank]}`,
   )}" aria-pressed="${opts.selected ? "true" : "false"}">
     <div class="pcard__corner pcard__corner--tl">

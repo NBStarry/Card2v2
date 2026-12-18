@@ -13,8 +13,8 @@ export function renderRulesModal(): string {
     <div class="modal-sheet modal-sheet--wide" role="dialog" aria-label="规则 1.0.1 速查">
       <div class="modal-head">
         <div>
-          <span class="modal-kicker">KFC CUP POKER · V1.0.1</span>
-          <h2>开封菜杯扑克周赛 · 规则速查</h2>
+          <span class="modal-kicker">2V2 POKER · RULES 1.0.1</span>
+          <h2>2V2 扑克游戏 · 规则速查</h2>
         </div>
         <button class="icon-btn" data-close-modal="1" aria-label="关闭">✕</button>
       </div>
@@ -94,14 +94,14 @@ export function renderScoreboardModal(state: RoomStateView): string {
           </div>`;
         })
         .join("")
-    : `<div class="empty-hint">还没有已完赛的对局，打完本局即可计入周赛榜。</div>`;
+    : `<div class="empty-hint">还没有已完赛的对局，打完本局即可计入积分榜。</div>`;
 
   return `<div class="modal-backdrop" data-close-modal="1">
-    <div class="modal-sheet modal-sheet--wide" role="dialog" aria-label="周赛总积分榜">
+    <div class="modal-sheet modal-sheet--wide" role="dialog" aria-label="房间总积分榜">
       <div class="modal-head">
         <div>
-          <span class="modal-kicker">WEEKLY CUP STANDINGS</span>
-          <h2>周赛累计积分榜（房间 ${escapeHtml(state.roomCode)}）</h2>
+          <span class="modal-kicker">2V2 POKER STANDINGS</span>
+          <h2>房间累计积分榜（房间 ${escapeHtml(state.roomCode)}）</h2>
         </div>
         <button class="icon-btn" data-close-modal="1" aria-label="关闭">✕</button>
       </div>
@@ -115,7 +115,7 @@ export function renderScoreboardModal(state: RoomStateView): string {
         <div class="history-section">
           <div class="history-head">
             <h3>历局战况（共 ${state.roundHistory.length} 局）</h3>
-            <button class="btn btn--ghost btn--sm" data-action="copy-report">📋 复制周赛战报</button>
+            <button class="btn btn--ghost btn--sm" data-action="copy-report">📋 复制对局战报</button>
           </div>
           <div class="history-list">${historyHtml}</div>
         </div>

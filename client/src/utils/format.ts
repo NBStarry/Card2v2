@@ -187,7 +187,7 @@ export function relativeSeatTitle(mySeat: Seat, seat: Seat): string {
 
 export function buildWeeklyReportText(state: RoomStateView): string {
   const lines: string[] = [
-    `【开封菜杯扑克周赛 · 规则 1.0.1 战报】`,
+    `【2V2 扑克游戏 · 规则 1.0.1 战报】`,
     `房间号：${state.roomCode}｜已完赛：第 ${state.roundHistory.length} 局`,
   ];
   const last = state.roundResult ?? state.roundHistory.at(-1);
@@ -210,7 +210,7 @@ export function buildWeeklyReportText(state: RoomStateView): string {
       lines.push(`- ${formatPlaceLabel(sc.place)} ${name}（${team}）：+${formatScore(sc.totalPoints)} 分（${detail}）`);
     }
   }
-  lines.push("—— 周赛累计积分榜 ——");
+  lines.push("—— 房间累计积分榜 ——");
   state.scoreboard.forEach((row, idx) => {
     lines.push(
       `${idx + 1}. ${row.nickname}：${formatScore(row.totalPoints)} 分（一位次 ${row.firsts}｜胜 ${row.wins}｜完胜 ${row.perfectWins}｜平 ${row.draws}）`,
