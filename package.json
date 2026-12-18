@@ -1,0 +1,30 @@
+{
+  "name": "card2v2",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "dev": "if [ -d client ]; then tsx watch server/src/index.ts & pid=$!; trap 'kill \"$pid\"' EXIT; npm run dev:client; else npm run dev:server; fi",
+    "dev:server": "tsx watch server/src/index.ts",
+    "dev:client": "vite client --config client/vite.config.ts",
+    "build": "npm run build:server && if [ -d client ]; then npm run build:client; fi",
+    "build:server": "tsc -p tsconfig.server.json",
+    "build:client": "vite build client --config client/vite.config.ts --outDir ../dist/client",
+    "start": "node dist/server/src/index.js",
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.base.json --noEmit"
+  },
+  "dependencies": {
+    "ws": "^8.18.3"
+  },
+  "devDependencies": {
+    "@types/node": "^22.18.0",
+    "@types/ws": "^8.18.1",
+    "tsx": "^4.20.5",
+    "typescript": "^5.9.3",
+    "vite": "^7.2.0",
+    "vitest": "^4.0.0"
+  }
+}
