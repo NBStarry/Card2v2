@@ -895,22 +895,25 @@ button:disabled {
   flex-direction: column;
   gap: 6px;
   max-width: 100%;
-  animation: playFromCenter 0.22s cubic-bezier(0.2, 0.85, 0.3, 1.08);
 }
 
-.played-from--left {
+.played-cluster.is-entering {
+  animation: playFromCenter 0.2s cubic-bezier(0.2, 0.85, 0.3, 1.08);
+}
+
+.played-cluster.is-entering.played-from--left {
   animation-name: playFromLeft;
 }
 
-.played-from--right {
+.played-cluster.is-entering.played-from--right {
   animation-name: playFromRight;
 }
 
-.my-play-zone .played-cluster {
+.my-play-zone .played-cluster.is-entering {
   animation-name: playFromBottom;
 }
 
-.seat-zone--top .played-cluster {
+.seat-zone--top .played-cluster.is-entering {
   animation-name: playFromTop;
 }
 

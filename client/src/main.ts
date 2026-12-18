@@ -88,6 +88,12 @@ class Card2v2App {
   private countdownInterval: number | null = null;
   private lastCountdownBeepSec = -1;
 
+  // Per-seat action keys so entrance animation ONLY runs once for the seat that just played (never flickers existing cards)
+  private lastSeatPlayKeys: [string, string, string, string] = ["", "", "", ""];
+  private enteringSeats = new Set<Seat>();
+  private clashRevealAnimatedKey = "";
+  private appShellMounted = false;
+
   constructor(root: HTMLElement) {
     this.root = root;
 
@@ -165,6 +171,24 @@ class Card2v2App {
       }
     }
 
+    // Compute which seat(s) just made a brand-new play so ONLY those cards play the slide-in entrance once
+    this.enteringSeats.clear();
+    const nextPlayKeys: [string, string, string, string] = ["", "", "", ""];
+    for (const s of [0, 1, 2, 3] as Seat[]) {
+      const act = next.seatLastAction[s];
+      const key =
+        act && act.type === "play"
+          ? `${next.roundNumber}:${act.cards.map((c) => c.id).join(",")}`
+          : act && act.type === "pass"
+            ? `${next.roundNumber}:pass`
+            : "";
+      nextPlayKeys[s] = key;
+      if (act && act.type === "play" && key !== this.lastSeatPlayKeys[s]) {
+        this.enteringSeats.add(s);
+      }
+    }
+    this.lastSeatPlayKeys = nextPlayKeys;
+
     // Trigger dealing animation once per new round entering clash (when human hasn't submitted yet)
     const roundKey = `${next.roomCode}:${next.roundNumber}`;
     if (
@@ -187,7 +211,8 @@ class Card2v2App {
       }
     }
 
-    // Audio + FX cues on state deltas
+    // Audio + FX cues on state deltas (defer triggerFx until after this.render() so shake attaches cleanly)
+    let pendingFx: ActiveFx | null = null;
     if (prev) {
       if (prev.phase !== "clash_reveal" && next.phase === "clash_reveal") {
         sfx.playClashFlip();
@@ -203,7 +228,7 @@ class Card2v2App {
         const prevPat = prev.trick?.pattern ?? null;
         const fx = classifyPlayFx(next.trick.pattern, prevPat, actorName);
         if (fx) {
-          this.triggerFx(fx);
+          pendingFx = fx;
           this.playFxSound(fx.kind);
         } else {
           sfx.playCard();
@@ -216,13 +241,13 @@ class Card2v2App {
         const newlyFinished = next.finishOrder[next.finishOrder.length - 1];
         const place = next.finishOrder.length as 1 | 2 | 3 | 4;
         const name = next.seats[newlyFinished]?.nickname ?? `座位${newlyFinished + 1}`;
-        this.triggerFx({
+        pendingFx = {
           kind: "finish",
           title: `🎉 ${name} 拿下${formatPlaceLabel(place)}！`,
           subtitle: place === 1 ? "率先清光全部手牌！" : "成功跑出本局",
           durationMs: 1500,
           key: Date.now() + Math.random(),
-        });
+        };
         sfx.playWin();
       }
 
@@ -239,6 +264,9 @@ class Card2v2App {
     }
 
     this.render();
+    if (pendingFx) {
+      this.triggerFx(pendingFx);
+    }
   }
 
   private startDealAnimation(): void {
@@ -380,11 +408,26 @@ class Card2v2App {
   private triggerFx(fx: ActiveFx): void {
     if (this.fxTimer !== null) window.clearTimeout(this.fxTimer);
     this.activeFx = fx;
+    this.renderFxLayer();
+    if (fx.shake) {
+      const shell = this.root.querySelector<HTMLElement>(".table-shell");
+      if (shell) {
+        shell.classList.remove("table-shake--light", "table-shake--medium", "table-shake--heavy");
+        void shell.offsetWidth;
+        shell.classList.add(`table-shake--${fx.shake}`);
+      }
+    }
     this.fxTimer = window.setTimeout(() => {
       this.activeFx = null;
       this.fxTimer = null;
-      this.render();
+      this.renderFxLayer();
     }, fx.durationMs);
+  }
+
+  private renderFxLayer(): void {
+    const host = document.getElementById("fx-layer-host");
+    if (!host) return;
+    host.innerHTML = renderFxOverlay(this.activeFx);
   }
 
   private showToast(text: string, isError = false): void {
@@ -635,6 +678,11 @@ class Card2v2App {
         this.stopDealAnimation();
         this.syncCountdownLoop(null);
         this.lastDealtRoundKey = "";
+        this.lastSeatPlayKeys = ["", "", "", ""];
+        this.enteringSeats.clear();
+        this.clashRevealAnimatedKey = "";
+        this.activeFx = null;
+        this.renderFxLayer();
         this.client.send({ type: "leave_room" });
         this.state = null;
         this.savedSession = null;
@@ -844,7 +892,14 @@ class Card2v2App {
   }
 
   // ==================== Rendering ====================
+  private ensureShell(): void {
+    if (this.appShellMounted) return;
+    this.root.innerHTML = `<div id="app-stage" style="width:100%;height:100%;"></div><div id="fx-layer-host"></div><div id="toast-layer" class="toast-container"></div>`;
+    this.appShellMounted = true;
+  }
+
   private render(): void {
+    this.ensureShell();
     let bodyHtml = "";
     if (!this.state) {
       bodyHtml = this.renderLanding();
@@ -855,9 +910,12 @@ class Card2v2App {
     }
 
     const modalHtml = this.renderActiveModal();
-    const fxHtml = renderFxOverlay(this.activeFx);
-
-    this.root.innerHTML = `${bodyHtml}${modalHtml}${fxHtml}<div id="toast-layer" class="toast-container"></div>`;
+    const stage = document.getElementById("app-stage");
+    if (stage) {
+      stage.innerHTML = `${bodyHtml}${modalHtml}`;
+    }
+    // Consume one-shot enter animations so subsequent non-play renders (emotes, sort, sound) never replay them
+    this.enteringSeats.clear();
     this.renderToasts();
   }
 
@@ -1057,9 +1115,7 @@ class Card2v2App {
             </div>`
           : "";
 
-    const shakeClass = this.activeFx?.shake ? `table-shake--${this.activeFx.shake}` : "";
-
-    return `<div class="table-shell ${shakeClass}">
+    return `<div class="table-shell">
       ${this.renderTopBar(state)}
 
       <main class="table-arena ${isClash ? "is-clash-mode" : "is-play-mode"}">
@@ -1137,6 +1193,7 @@ class Card2v2App {
     pattern: HandPattern,
     isActiveTrick: boolean,
     align: "left" | "center" | "right",
+    isEntering: boolean,
   ): string {
     const ordered = orderPlayCardsForDisplay(cards, pattern);
     const isMobile = window.innerWidth < 768;
@@ -1157,7 +1214,7 @@ class Card2v2App {
 
     const labelText = isActiveTrick ? formatPatternDetail(pattern) : formatPatternName(pattern);
 
-    return `<div class="played-cluster played-cluster--${align} played-from--${align} ${isActiveTrick ? "is-active-trick" : "is-stale-play"}">
+    return `<div class="played-cluster played-cluster--${align} played-from--${align} ${isEntering ? "is-entering" : ""} ${isActiveTrick ? "is-active-trick" : "is-stale-play"}">
       <div class="played-rows">${fanRowsHtml}</div>
       <span class="pattern-tag ${isActiveTrick ? "pattern-tag--active" : ""}">
         ${isActiveTrick ? "当前最大 · " : ""}${escapeHtml(labelText)}
@@ -1223,7 +1280,7 @@ class Card2v2App {
     const isActiveTrick = Boolean(state.trick && state.trick.seat === seat);
     const align = pos === "left" ? "left" : pos === "right" ? "right" : "center";
     return `<div class="seat-play-slot seat-play-slot--${pos}">
-      ${this.renderPlayedCardsGroup(act.cards, act.pattern, isActiveTrick, align)}
+      ${this.renderPlayedCardsGroup(act.cards, act.pattern, isActiveTrick, align, this.enteringSeats.has(seat))}
     </div>`;
   }
 
@@ -1236,7 +1293,7 @@ class Card2v2App {
       return `<span class="pass-stamp">不出</span>`;
     }
     const isActiveTrick = Boolean(state.trick && state.trick.seat === state.mySeat);
-    return this.renderPlayedCardsGroup(act.cards, act.pattern, isActiveTrick, "center");
+    return this.renderPlayedCardsGroup(act.cards, act.pattern, isActiveTrick, "center", this.enteringSeats.has(state.mySeat));
   }
 
   private renderClashStage(state: RoomStateView): string {
@@ -1249,6 +1306,10 @@ class Card2v2App {
       ((state.mySeat + 3) % 4) as Seat,
     ];
 
+    const revealKey = `${state.roomCode}:${state.roundNumber}`;
+    const shouldAnimateFlip = isReveal && this.clashRevealAnimatedKey !== revealKey;
+    if (isReveal) this.clashRevealAnimatedKey = revealKey;
+
     const slotsHtml = order
       .map((s) => {
         const info = state.seats[s];
@@ -1259,7 +1320,7 @@ class Card2v2App {
           const card = res.cards[s];
           const team = res.teams[s];
           const isFirst = res.firstSeat === s;
-          return `<div class="clash-slot clash-reveal-flip">
+          return `<div class="clash-slot ${shouldAnimateFlip ? "clash-reveal-flip" : ""}">
             ${renderCardHtml(card, { size: "clash", highlight: isFirst, badgeText: isFirst ? "先手" : undefined })}
             <span class="clash-slot__name">${escapeHtml(info?.nickname ?? `座位${s + 1}`)}</span>
             <span class="team-badge team-badge--${team}">${formatTeamLabel(team)}</span>
