@@ -918,27 +918,27 @@ button:disabled {
 }
 
 @keyframes playFromLeft {
-  from { opacity: 0; transform: translateX(-28px) scale(0.92); }
+  from { opacity: 0.85; transform: translateX(-16px) scale(0.96); }
   to { opacity: 1; transform: translateX(0) scale(1); }
 }
 
 @keyframes playFromRight {
-  from { opacity: 0; transform: translateX(28px) scale(0.92); }
+  from { opacity: 0.85; transform: translateX(16px) scale(0.96); }
   to { opacity: 1; transform: translateX(0) scale(1); }
 }
 
 @keyframes playFromTop {
-  from { opacity: 0; transform: translateY(-20px) scale(0.92); }
+  from { opacity: 0.85; transform: translateY(-14px) scale(0.96); }
   to { opacity: 1; transform: translateY(0) scale(1); }
 }
 
 @keyframes playFromBottom {
-  from { opacity: 0; transform: translateY(24px) scale(0.92); }
+  from { opacity: 0.85; transform: translateY(16px) scale(0.96); }
   to { opacity: 1; transform: translateY(0) scale(1); }
 }
 
 @keyframes playFromCenter {
-  from { opacity: 0; transform: scale(0.92); }
+  from { opacity: 0.85; transform: scale(0.96); }
   to { opacity: 1; transform: scale(1); }
 }
 
