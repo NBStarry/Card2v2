@@ -23,7 +23,7 @@ function cornerRank(card: Card): string {
 }
 
 export interface CardRenderOptions {
-  size?: "hand" | "mini" | "clash";
+  size?: "hand" | "mini" | "played" | "clash";
   selected?: boolean;
   dimmed?: boolean;
   highlight?: boolean;

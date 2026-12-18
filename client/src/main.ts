@@ -215,12 +215,13 @@ class Card2v2App {
 
   private showToast(text: string, isError = false): void {
     const id = this.nextToastId++;
+    this.toasts = this.toasts.filter((t) => t.text !== text);
     this.toasts.push({ id, text, isError });
     this.renderToasts();
     window.setTimeout(() => {
       this.toasts = this.toasts.filter((t) => t.id !== id);
       this.renderToasts();
-    }, 2600);
+    }, 2400);
   }
 
   private renderToasts(): void {
@@ -714,8 +715,8 @@ class Card2v2App {
         </div>
 
         <div class="landing-actions">
-          <button class="btn btn--primary btn--lg" data-action="quick-solo">⚡ 单人极速开局（1 人 + 3 AI）</button>
-          <button class="btn btn--emerald btn--lg" data-action="create-room">🎴 创建联机房间（邀请好友）</button>
+          <button class="btn btn--primary btn--lg" data-action="quick-solo">⚡ 单人人机开局（1 人 + 3 人机）</button>
+          <button class="btn btn--emerald btn--lg" data-action="create-room">🎴 创建联机房间（可邀请好友 / 加人机）</button>
         </div>
 
         <div class="divider-line">或输入 6 位房间号加入好友对局</div>
@@ -796,7 +797,7 @@ class Card2v2App {
               ${!info.connected ? '<span class="offline-tag">离线</span>' : ""}
             </div>
             <div class="lobby-seat-actions">
-              ${isHost && info.isBot ? `<button class="btn btn--ghost btn--sm" data-action="toggle-bot" data-seat="${s}" data-enabled="false">移除 AI</button>` : ""}
+              ${isHost && info.isBot ? `<button class="btn btn--ghost btn--sm" data-action="toggle-bot" data-seat="${s}" data-enabled="false">移除人机</button>` : ""}
               ${info.stats.rounds > 0 ? `<span class="muted" style="font-size:12px;">累计 ${formatScore(info.stats.totalPoints)} 分</span>` : ""}
             </div>
           </div>`;
@@ -807,10 +808,10 @@ class Card2v2App {
             <span class="lobby-seat-index">${posLabel}</span>
             <span class="muted" style="font-size:11px;">空座</span>
           </div>
-          <div class="lobby-seat-empty">等待好友加入或 AI 补位</div>
+          <div class="lobby-seat-empty">等待好友加入或添加人机</div>
           <div class="lobby-seat-actions">
             <button class="btn btn--ghost btn--sm" data-action="swap-seat" data-seat="${s}">换到此座</button>
-            ${isHost ? `<button class="btn btn--emerald btn--sm" data-action="toggle-bot" data-seat="${s}" data-enabled="true">+ 添加 AI</button>` : ""}
+            ${isHost ? `<button class="btn btn--emerald btn--sm" data-action="toggle-bot" data-seat="${s}" data-enabled="true">+ 添加人机</button>` : ""}
           </div>
         </div>`;
       })
@@ -830,7 +831,7 @@ class Card2v2App {
           <button class="btn btn--ghost" data-action="copy-invite">🔗 复制邀请链接</button>
           ${
             isHost && filledCount < 4
-              ? `<button class="btn btn--emerald" data-action="fill-all-bots">🤖 一键补齐 AI（${filledCount}/4）</button>`
+              ? `<button class="btn btn--emerald" data-action="fill-all-bots">🤖 一键补齐人机（${filledCount}/4）</button>`
               : ""
           }
           ${
@@ -847,6 +848,7 @@ class Card2v2App {
     const rightSeat = ((state.mySeat + 1) % 4) as Seat;
     const topSeat = ((state.mySeat + 2) % 4) as Seat;
     const leftSeat = ((state.mySeat + 3) % 4) as Seat;
+    const isClash = state.phase === "clash" || state.phase === "clash_reveal";
 
     const emoteTrayHtml = this.emoteTrayOpen
       ? `<div class="emote-tray">
@@ -859,17 +861,34 @@ class Card2v2App {
         </div>`
       : "";
 
+    const centerContent = isClash
+      ? this.renderClashStage(state)
+      : state.phase === "playing" && !state.trick && state.currentSeat !== null
+        ? `<div class="free-lead-callout">
+            ${
+              state.currentSeat === state.mySeat
+                ? "✨ 新一轮自由领出 · 轮到你先出牌"
+                : `新一轮 · 等待 ${escapeHtml(state.seats[state.currentSeat]?.nickname ?? `座位${state.currentSeat + 1}`)} 领出`
+            }
+          </div>`
+        : "";
+
     return `<div class="table-shell">
       ${this.renderTopBar(state)}
 
-      <main class="table-arena">
-        ${this.renderOpponentZone(state, leftSeat, "left")}
+      <main class="table-arena ${isClash ? "is-clash-mode" : "is-play-mode"}">
         ${this.renderOpponentZone(state, topSeat, "top")}
+        ${this.renderOpponentZone(state, leftSeat, "left")}
+
+        <section class="center-stage ${isClash ? "center-stage--clash" : ""}">
+          ${centerContent}
+        </section>
+
         ${this.renderOpponentZone(state, rightSeat, "right")}
 
-        <section class="center-stage">
-          ${this.renderCenterStage(state)}
-        </section>
+        <div class="my-play-zone">
+          ${this.renderMyPlaySlot(state)}
+        </div>
 
         <span class="ccw-hint">逆时针出牌 ↺</span>
       </main>
@@ -904,7 +923,7 @@ class Card2v2App {
         ? `<span class="finished-badge">${formatPlaceLabel(finishedRank)}</span>`
         : `<span class="card-count-pill ${count <= 3 && state.phase === "playing" ? "is-low" : ""}">🂠 ${count}</span>`;
 
-    const actionDisplay = this.renderSeatPlaySlot(state, seat, isTurn);
+    const actionDisplay = this.renderSeatPlaySlot(state, seat, isTurn, pos);
 
     return `<div class="seat-zone seat-zone--${pos}">
       <div class="${plateClasses}">
@@ -925,72 +944,74 @@ class Card2v2App {
     </div>`;
   }
 
-  private renderSeatPlaySlot(state: RoomStateView, seat: Seat, isTurn: boolean): string {
-    if (state.phase === "clash") {
-      const done = state.clash.submitted[seat];
-      return `<div class="seat-play-slot">
-        <span class="${done ? "pattern-tag" : "pass-stamp"}">${done ? "已扣拼点牌" : "选牌中..."}</span>
-      </div>`;
+  private renderPlayedCardsGroup(
+    cards: readonly Card[],
+    pattern: HandPattern,
+    isActiveTrick: boolean,
+    align: "left" | "center" | "right",
+  ): string {
+    const ordered = orderPlayCardsForDisplay(cards, pattern);
+    const isMobile = window.innerWidth < 768;
+    const maxPerRow = isMobile ? (align === "center" ? 8 : 6) : 9;
+    const rows: Card[][] = [];
+    for (let i = 0; i < ordered.length; i += maxPerRow) {
+      rows.push(ordered.slice(i, i + maxPerRow));
     }
-    if (state.phase !== "playing") {
-      return `<div class="seat-play-slot"></div>`;
-    }
-    if (isTurn) {
-      return `<div class="seat-play-slot"><span class="thinking-stamp">思考出牌中...</span></div>`;
-    }
-    const act = state.seatLastAction[seat];
-    if (!act) return `<div class="seat-play-slot"></div>`;
-    if (act.type === "pass") {
-      return `<div class="seat-play-slot"><span class="pass-stamp">不出</span></div>`;
-    }
-    // If this seat is the active trick owner, highlight in center spotlight to avoid duplicating huge cards on side slots on mobile
-    if (state.trick && state.trick.seat === seat) {
-      return `<div class="seat-play-slot">
-        <span class="pattern-tag pattern-tag--active">占牌权 · ${escapeHtml(formatPatternName(act.pattern))}</span>
-      </div>`;
-    }
-    const compact = act.cards.length > 5;
-    const orderedActCards = orderPlayCardsForDisplay(act.cards, act.pattern);
-    return `<div class="seat-play-slot">
-      <div class="mini-fan ${compact ? "mini-fan--compact" : ""}">
-        ${orderedActCards.slice(0, 8).map((c) => renderCardHtml(c, { size: "mini" })).join("")}
-      </div>
-      <span class="pattern-tag">${escapeHtml(formatPatternName(act.pattern))}</span>
+
+    const fanRowsHtml = rows
+      .map(
+        (row) =>
+          `<div class="played-fan ${row.length > 6 ? "played-fan--dense" : ""}">
+            ${row.map((c) => renderCardHtml(c, { size: "played", highlight: isActiveTrick })).join("")}
+          </div>`,
+      )
+      .join("");
+
+    const labelText = isActiveTrick ? formatPatternDetail(pattern) : formatPatternName(pattern);
+
+    return `<div class="played-cluster played-cluster--${align} ${isActiveTrick ? "is-active-trick" : "is-stale-play"}">
+      <div class="played-rows">${fanRowsHtml}</div>
+      <span class="pattern-tag ${isActiveTrick ? "pattern-tag--active" : ""}">
+        ${isActiveTrick ? "当前最大 · " : ""}${escapeHtml(labelText)}
+      </span>
     </div>`;
   }
 
-  private renderCenterStage(state: RoomStateView): string {
-    if (state.phase === "clash" || state.phase === "clash_reveal") {
-      return this.renderClashStage(state);
-    }
-
-    if (state.trick) {
-      const owner = state.seats[state.trick.seat]?.nickname ?? `座位${state.trick.seat + 1}`;
-      const ownerTeam = state.teams ? state.teams[state.trick.seat] : null;
-      const compact = state.trick.cards.length > 7;
-      const orderedTrickCards = orderPlayCardsForDisplay(state.trick.cards, state.trick.pattern);
-      return `<div class="trick-spotlight">
-        <div class="trick-owner">
-          ${ownerTeam ? `<span class="team-badge team-badge--${ownerTeam}">${formatTeamLabel(ownerTeam)}</span>` : ""}
-          <strong>${escapeHtml(owner)}</strong>
-          <span>打出</span>
-        </div>
-        <div class="mini-fan ${compact ? "mini-fan--compact" : ""}">
-          ${orderedTrickCards.map((c) => renderCardHtml(c, { size: "mini" })).join("")}
-        </div>
-        <span class="pattern-tag pattern-tag--active">${escapeHtml(formatPatternDetail(state.trick.pattern))}</span>
+  private renderSeatPlaySlot(state: RoomStateView, seat: Seat, isTurn: boolean, pos: "left" | "top" | "right"): string {
+    if (state.phase === "clash") {
+      const done = state.clash.submitted[seat];
+      return `<div class="seat-play-slot seat-play-slot--${pos}">
+        <span class="${done ? "pattern-tag" : "pass-stamp"}">${done ? "已扣拼点牌" : "选牌中..."}</span>
       </div>`;
     }
-
-    if (state.phase === "playing" && state.currentSeat !== null) {
-      const leaderName = state.seats[state.currentSeat]?.nickname ?? `座位${state.currentSeat + 1}`;
-      const isMe = state.currentSeat === state.mySeat;
-      return `<div class="free-lead-callout">
-        ${isMe ? "✨ 轮到你自由领出！可出任意合法牌型" : `等待 ${escapeHtml(leaderName)} 自由领出新一轮`}
-      </div>`;
+    if (state.phase !== "playing" && state.phase !== "round_over") {
+      return `<div class="seat-play-slot seat-play-slot--${pos}"></div>`;
     }
+    if (state.phase === "playing" && isTurn) {
+      return `<div class="seat-play-slot seat-play-slot--${pos}"><span class="thinking-stamp">思考出牌中...</span></div>`;
+    }
+    const act = state.seatLastAction[seat];
+    if (!act) return `<div class="seat-play-slot seat-play-slot--${pos}"></div>`;
+    if (act.type === "pass") {
+      return `<div class="seat-play-slot seat-play-slot--${pos}"><span class="pass-stamp">不出</span></div>`;
+    }
+    const isActiveTrick = Boolean(state.trick && state.trick.seat === seat);
+    const align = pos === "left" ? "left" : pos === "right" ? "right" : "center";
+    return `<div class="seat-play-slot seat-play-slot--${pos}">
+      ${this.renderPlayedCardsGroup(act.cards, act.pattern, isActiveTrick, align)}
+    </div>`;
+  }
 
-    return "";
+  private renderMyPlaySlot(state: RoomStateView): string {
+    if (state.phase !== "playing" && state.phase !== "round_over") return "";
+    if (state.phase === "playing" && state.currentSeat === state.mySeat) return "";
+    const act = state.seatLastAction[state.mySeat];
+    if (!act) return "";
+    if (act.type === "pass") {
+      return `<span class="pass-stamp">不出</span>`;
+    }
+    const isActiveTrick = Boolean(state.trick && state.trick.seat === state.mySeat);
+    return this.renderPlayedCardsGroup(act.cards, act.pattern, isActiveTrick, "center");
   }
 
   private renderClashStage(state: RoomStateView): string {
