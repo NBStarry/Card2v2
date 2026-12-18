@@ -18,10 +18,13 @@ PORT=3000 npm start
 - 同一 Wi-Fi 手机联机：`http://<本机局域网IP>:3000`
 - 开发热重载：`npm run dev`（后端 `:3000` + Vite 前端 `:5173` 自动代理 `/ws`）
 
-## 公网一键部署（Render / Fly.io / 云主机）
-本项目为单端口 Node.js 一体化服务，生产态同时托管静态前端（`dist/client`）、`/ws` WebSocket 联机与 `/health` 健康检查：
-- Build Command：`npm install && npm run build`
-- Start Command：`npm start`（自动读取环境变量 `PORT`，默认 `3000`）
+## 云端部署
+
+- **Render**：选择 **New → Blueprint**，连接 GitHub 仓库，按根目录的 `render.yaml` 确认部署。
+- **Zeabur**：从 GitHub 导入仓库，使用根目录的 `Dockerfile` 构建，在网络设置中为 HTTP 端口 `3000` 绑定域名。
+- **Docker**：在仓库根目录执行 `docker build -t card2v2 . && docker run -d -p 3000:3000 card2v2`，访问 `http://localhost:3000`。
+
+网页、WebSocket（`/ws`）和健康检查（`/health`）共用 `PORT`（默认 `3000`）。房间保存在内存中，请使用单实例；重启或重新部署会清空房间。
 
 ## 校验与测试
 ```bash

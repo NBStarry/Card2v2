@@ -1,0 +1,9 @@
+services:
+  - type: web
+    name: card2v2-poker
+    runtime: node
+    plan: free
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /health
+    autoDeploy: true
