@@ -83,6 +83,11 @@ class Card2v2App {
   private dealTickTimers: number[] = [];
   private lastDealtRoundKey = "";
 
+  // Authoritative turn countdown state (updates timer DOM in-place without full re-render)
+  private serverClockOffsetMs = 0;
+  private countdownInterval: number | null = null;
+  private lastCountdownBeepSec = -1;
+
   constructor(root: HTMLElement) {
     this.root = root;
 
@@ -138,6 +143,10 @@ class Card2v2App {
   private handleRoomState(next: RoomStateView): void {
     const prev = this.state;
     this.state = next;
+    if (next.turnTimer) {
+      this.serverClockOffsetMs = next.turnTimer.serverNow - Date.now();
+    }
+    this.syncCountdownLoop(next);
 
     // Prune selected cards that are no longer in hand or when phase changes
     const handSet = new Set(next.myHand.map((c) => c.id));
@@ -266,6 +275,58 @@ class Card2v2App {
     }
     for (const t of this.dealTickTimers) window.clearTimeout(t);
     this.dealTickTimers = [];
+  }
+
+  private getRemainingTurnMs(state: RoomStateView): number {
+    if (!state.turnTimer) return 0;
+    const estNow = Date.now() + this.serverClockOffsetMs;
+    return Math.max(0, state.turnTimer.deadlineAt - estNow);
+  }
+
+  private syncCountdownLoop(state: RoomStateView | null): void {
+    const activeTimer = state?.phase === "playing" ? state.turnTimer : null;
+    if (!activeTimer) {
+      if (this.countdownInterval !== null) {
+        window.clearInterval(this.countdownInterval);
+        this.countdownInterval = null;
+      }
+      this.lastCountdownBeepSec = -1;
+      return;
+    }
+    if (this.countdownInterval === null) {
+      this.countdownInterval = window.setInterval(() => this.tickCountdownDom(), 100);
+    }
+  }
+
+  private tickCountdownDom(): void {
+    if (!this.state?.turnTimer || this.state.phase !== "playing") {
+      this.syncCountdownLoop(null);
+      return;
+    }
+    const { durationMs, seat } = this.state.turnTimer;
+    const remainingMs = this.getRemainingTurnMs(this.state);
+    const secs = Math.ceil(remainingMs / 1000);
+    const pct = durationMs > 0 ? Math.max(0, Math.min(100, (remainingMs / durationMs) * 100)) : 0;
+    const isUrgent = secs <= 5;
+
+    if (seat === this.state.mySeat && secs >= 1 && secs <= 5 && secs !== this.lastCountdownBeepSec) {
+      this.lastCountdownBeepSec = secs;
+      sfx.playCountdownTick(secs <= 3);
+    } else if (secs > 5) {
+      this.lastCountdownBeepSec = -1;
+    }
+
+    document.querySelectorAll<HTMLElement>("[data-turn-countdown]").forEach((el) => {
+      el.textContent = `${secs}s`;
+      el.classList.toggle("is-urgent", isUrgent);
+    });
+    document.querySelectorAll<HTMLElement>("[data-turn-clock]").forEach((el) => {
+      el.classList.toggle("is-urgent", isUrgent);
+    });
+    document.querySelectorAll<HTMLElement>("[data-turn-progress]").forEach((el) => {
+      el.style.width = `${pct.toFixed(1)}%`;
+      el.classList.toggle("is-urgent", isUrgent);
+    });
   }
 
   private handleEmote(seat: Seat, text: string): void {
@@ -572,6 +633,7 @@ class Card2v2App {
       }
       case "leave-room": {
         this.stopDealAnimation();
+        this.syncCountdownLoop(null);
         this.lastDealtRoundKey = "";
         this.client.send({ type: "leave_room" });
         this.state = null;
@@ -1145,7 +1207,13 @@ class Card2v2App {
       return `<div class="seat-play-slot seat-play-slot--${pos}"></div>`;
     }
     if (state.phase === "playing" && isTurn) {
-      return `<div class="seat-play-slot seat-play-slot--${pos}"><span class="thinking-stamp">思考出牌中...</span></div>`;
+      const hasTimer = state.turnTimer && state.turnTimer.seat === seat;
+      const secs = hasTimer ? Math.ceil(this.getRemainingTurnMs(state) / 1000) : null;
+      return `<div class="seat-play-slot seat-play-slot--${pos}">
+        <span class="thinking-stamp ${secs !== null && secs <= 5 ? "is-urgent" : ""}" data-turn-clock="1">
+          思考出牌中${secs !== null ? ` · <strong data-turn-countdown="1">${secs}s</strong>` : "..."}
+        </span>
+      </div>`;
     }
     const act = state.seatLastAction[seat];
     if (!act) return `<div class="seat-play-slot seat-play-slot--${pos}"></div>`;
@@ -1294,13 +1362,31 @@ class Card2v2App {
 
       const canPlay = isMyTurn && evalRes.chosen !== null;
       const canPass = isMyTurn && state.trick !== null;
+      const noBeatingCards = isMyTurn && state.trick !== null && !state.myCanBeat;
+      const myTimer = isMyTurn && state.turnTimer?.seat === state.mySeat ? state.turnTimer : null;
+      const remainMs = myTimer ? this.getRemainingTurnMs(state) : 0;
+      const remainSecs = myTimer ? Math.ceil(remainMs / 1000) : 0;
+      const remainPct = myTimer && myTimer.durationMs > 0 ? Math.max(0, Math.min(100, (remainMs / myTimer.durationMs) * 100)) : 0;
+      const isUrgent = myTimer !== null && remainSecs <= 5;
+
+      if (noBeatingCards && evalRes.selectedCards.length === 0) {
+        previewHtml = `<span class="preview-pill preview-pill--warning">⚠️ 手牌没有更大的牌 · ${Math.round((myTimer?.durationMs ?? 10000) / 1000)} 秒内自动不出</span>`;
+      }
+
+      const clockHtml = myTimer
+        ? `<div class="turn-clock-pill ${noBeatingCards ? "is-short" : ""} ${isUrgent ? "is-urgent" : ""}" data-turn-clock="1" title="${noBeatingCards ? "无更大牌，最多思考 10 秒" : "出牌思考限时 30 秒"}">
+            <span class="turn-clock-pill__top">⏱ <strong data-turn-countdown="1">${remainSecs}s</strong></span>
+            <span class="turn-clock-bar"><span class="turn-clock-bar__fill ${isUrgent ? "is-urgent" : ""}" data-turn-progress="1" style="width:${remainPct.toFixed(1)}%;"></span></span>
+          </div>`
+        : "";
 
       return `<div class="preview-bar">${previewHtml}</div>
         <div class="controls-row">
           ${
             isMyTurn
-              ? `<button class="btn btn--ghost" data-action="pass-turn" ${canPass ? "" : "disabled"}>不出</button>
-                 <button class="btn btn--ghost" data-action="hint">💡 提示</button>
+              ? `${clockHtml}
+                 <button class="btn ${noBeatingCards ? "btn--amber" : "btn--ghost"}" data-action="pass-turn" ${canPass ? "" : "disabled"}>不出</button>
+                 <button class="btn btn--ghost" data-action="hint" ${noBeatingCards ? "disabled" : ""}>💡 提示</button>
                  <button class="btn btn--ghost" data-action="clear-selection" ${this.selectedIds.size ? "" : "disabled"}>重选</button>
                  <button class="btn btn--primary" data-action="play-cards" ${canPlay ? "" : "disabled"}>出牌</button>`
               : this.selectedIds.size

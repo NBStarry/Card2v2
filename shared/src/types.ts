@@ -116,6 +116,8 @@ export interface SeatView {
 }
 
 export interface RoomStateView extends GameView {
+  turnTimer: { seat: Seat; deadlineAt: number; durationMs: number; serverNow: number } | null;
+  myCanBeat: boolean;
   roomCode: string;
   mySeat: Seat;
   hostSeat: Seat;

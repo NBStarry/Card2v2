@@ -142,6 +142,17 @@ button:disabled {
   border: 1px solid rgba(235, 87, 87, 0.45);
 }
 
+.btn--amber {
+  background: linear-gradient(135deg, #f59e0b 0%, #d97706 100%);
+  color: #211508;
+  box-shadow: 0 6px 18px rgba(217, 119, 6, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.4);
+}
+
+.btn--amber:not(:disabled):hover {
+  filter: brightness(1.07);
+  transform: translateY(-1px);
+}
+
 .btn--sm {
   height: 32px;
   padding: 0 12px;
@@ -983,6 +994,76 @@ button:disabled {
   color: var(--gold-bright);
   font-size: 12px;
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.thinking-stamp.is-urgent {
+  background: rgba(239, 68, 68, 0.25);
+  border-color: rgba(248, 113, 113, 0.78);
+  color: #fecaca;
+}
+
+.turn-clock-pill {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  height: 40px;
+  min-width: 66px;
+  padding: 0 12px;
+  border-radius: 999px;
+  background: rgba(7, 25, 19, 0.82);
+  border: 1.5px solid rgba(228, 185, 103, 0.55);
+  color: var(--gold-bright);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.28);
+}
+
+.turn-clock-pill.is-short {
+  border-color: rgba(245, 158, 11, 0.78);
+  background: rgba(120, 53, 15, 0.42);
+  color: #fde68a;
+}
+
+.turn-clock-pill.is-urgent {
+  border-color: rgba(248, 113, 113, 0.9);
+  background: rgba(153, 27, 27, 0.46);
+  color: #fecaca;
+  animation: urgentBeat 0.75s ease-in-out infinite;
+}
+
+@keyframes urgentBeat {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.05); }
+}
+
+.turn-clock-pill__top {
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.turn-clock-bar {
+  width: 44px;
+  height: 3px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.16);
+  overflow: hidden;
+}
+
+.turn-clock-bar__fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #f7dc94, #27b37f);
+  transition: width 0.1s linear;
+}
+
+.turn-clock-bar__fill.is-urgent {
+  background: linear-gradient(90deg, #fb923c, #ef4444);
 }
 
 .pattern-tag {
@@ -1191,6 +1272,12 @@ button:disabled {
   background: rgba(248, 113, 113, 0.16);
   border: 1px solid rgba(248, 113, 113, 0.45);
   color: #fecaca;
+}
+
+.preview-pill--warning {
+  background: rgba(245, 158, 11, 0.22);
+  border: 1px solid rgba(251, 191, 36, 0.7);
+  color: #fde68a;
 }
 
 .preview-pill--info {
@@ -2663,6 +2750,17 @@ button:disabled {
     height: 36px;
     padding: 0 13px;
     font-size: 13px;
+  }
+
+  .turn-clock-pill {
+    height: 36px;
+    min-width: 56px;
+    padding: 0 9px;
+    font-size: 12px;
+  }
+
+  .turn-clock-bar {
+    width: 36px;
   }
 
   .lobby-seats-grid {

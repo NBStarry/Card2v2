@@ -144,6 +144,10 @@ class SoundEngine {
     this.tone(660, 0.09, "sine", 0.05, 0, 784);
   }
 
+  playCountdownTick(urgent = false): void {
+    this.tone(urgent ? 880 : 660, 0.055, "sine", urgent ? 0.055 : 0.035, 0, urgent ? 960 : 620);
+  }
+
   playDealTick(step = 0): void {
     const ctx = this.getContext();
     if (!ctx) return;

@@ -23,6 +23,97 @@ function table(ranks: Rank[], leader: Seat = 1, rank: Rank = 7, remaining = 9): 
 }
 
 describe("机器人策略", () => {
+  it("没有散牌时拼点也不拆四张或王炸，只有炸弹时合法兜底", () => {
+    const view = table([14, 14, 14, 14, 5, 5, 15, 16, 17]);
+    expect(view.myHand.filter(c => c.rank === 5).map(c => c.id)).toContain(chooseClash(view, 0));
+    const locked = table([7, 7, 7, 7, 16, 17]);
+    expect(locked.myHand.map(c => c.id)).toContain(chooseClash(locked, 0));
+  });
+
+  it("领出不把四个 7 拆成四带、顺子、联对或副牌", () => {
+    const view = table([7, 7, 7, 7, 5, 5, 6, 6, 8, 9, 16, 17]);
+    view.trick = null;
+    expect(chooseMove(view, 0)).toMatchObject({
+      preferredType: "PAIR", cardIds: view.myHand.slice(4, 6).map(c => c.id),
+    });
+  });
+
+  it("五张 6 优先带真正散单，保留三张、2 和王", () => {
+    const view = table([6, 6, 6, 6, 6, 8, 10, 3, 3, 3, 15, 16, 17]);
+    view.trick = null;
+    expect(chooseMove(view, 0)).toMatchObject({
+      preferredType: "FIVE_WITH_TWO_SINGLES", cardIds: view.myHand.slice(0, 7).map(c => c.id),
+    });
+  });
+
+  it("能带小散单时不把大对子当作副牌", () => {
+    const view = table([6, 6, 6, 6, 6, 7, 9, 3, 3, 14, 14, 15]);
+    view.trick = null;
+    expect(chooseMove(view, 0)).toMatchObject({
+      preferredType: "FIVE_WITH_TWO_SINGLES", cardIds: view.myHand.slice(0, 7).map(c => c.id),
+    });
+  });
+
+  it("八张带四小对，不受前 128 个领出提示截断", () => {
+    const view = table([8, 8, 8, 8, 8, 8, 8, 8, 3, 3, 4, 4, 5, 5, 6, 6, 9, 10, 11, 12, 13, 14, 15]);
+    view.trick = null;
+    expect(findBeatingPlays(view.myHand, null, 128).some(p => p.pattern.type === "EIGHT_WITH_FOUR_PAIRS")).toBe(false);
+    expect(chooseMove(view, 0)).toMatchObject({ preferredType: "EIGHT_WITH_FOUR_PAIRS" });
+  });
+
+  it("顺延已出完座位，给下家队友送最小的安全单张或对子", () => {
+    const view = table([3, 3, 3, 3, 4, 4, 5, 5, 6, 7, 8]);
+    view.trick = null;
+    view.handCounts[1] = 0;
+    view.handCounts[2] = 1;
+    expect(chooseMove(view, 0)).toMatchObject({ preferredType: "SINGLE", cardIds: [view.myHand[4]!.id] });
+    view.handCounts[2] = 2;
+    expect(chooseMove(view, 0)).toMatchObject({
+      preferredType: "PAIR", cardIds: view.myHand.slice(4, 6).map(c => c.id),
+    });
+  });
+
+  it("下家队友缺单或对时可拆普通对子和三张", () => {
+    const single = table([3, 3, 6, 6]);
+    const pair = table([3, 3, 3, 9, 10]);
+    for (const view of [single, pair]) {
+      view.trick = null;
+      view.teams = ["A", "A", "B", "B"];
+    }
+    single.handCounts[1] = 1;
+    pair.handCounts[1] = 2;
+    expect(chooseMove(single, 0)).toMatchObject({ cardIds: [single.myHand[0]!.id] });
+    expect(chooseMove(pair, 0)).toMatchObject({ cardIds: pair.myHand.slice(0, 2).map(c => c.id) });
+  });
+
+  it("队友剩五张或出多张让牌，即使能整炸走完也不炸队友", () => {
+    expect(chooseMove(table([14], 2, 4, 5), 0)).toEqual({ type: "pass_turn" });
+    expect(chooseMove(table([14], 2, 12), 0)).toEqual({ type: "pass_turn" });
+    const view = table([9, 9], 2, 8);
+    const cards = createDeck().filter(c => c.rank === 8).slice(0, 2);
+    view.trick = { seat: 2, cards, pattern: classifyPlay(cards)[0]!, passes: [] };
+    expect(chooseMove(view, 0)).toEqual({ type: "pass_turn" });
+    expect(chooseMove(table([7, 7, 7, 7], 2, 4), 0)).toEqual({ type: "pass_turn" });
+    expect(chooseMove(table([16, 17], 2, 4), 0)).toEqual({ type: "pass_turn" });
+  });
+
+  it("对手剩四张就积极压制，只能拆四张或王炸跟单时用整炸", () => {
+    const view = table([8, 14, 6], 1, 7, 4);
+    expect(chooseMove(view, 0)).toMatchObject({ cardIds: [view.myHand[1]!.id] });
+    const bomb = table([7, 7, 7, 7, 3, 4], 1, 6, 2);
+    expect(chooseMove(bomb, 0)).toMatchObject({ preferredType: "BOMB" });
+    const rocket = table([16, 17, 3, 4], 1, 15, 2);
+    expect(chooseMove(rocket, 0)).toMatchObject({ preferredType: "ROCKET" });
+    rocket.handCounts[1] = 8;
+    expect(chooseMove(rocket, 0)).toEqual({ type: "pass_turn" });
+  });
+
+  it("只剩炸弹和王炸时整炸领出，不会过牌", () => {
+    const view = table([7, 7, 7, 7, 16, 17]);
+    view.trick = null;
+    expect(chooseMove(view, 0)).toMatchObject({ preferredType: "BOMB" });
+  });
+
   it("拼点选择最大普通散牌，不拆对子和王炸，不改变原手牌", () => {
     const view = table([16, 14, 8, 13, 14, 15, 17]);
     view.phase = "clash";

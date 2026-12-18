@@ -1,5 +1,6 @@
 import { randomBytes, randomInt } from 'node:crypto';
 import { WebSocket } from 'ws';
+import { findBeatingPlays } from '../../shared/src/hands.js';
 import { EMOTES, type ClientMessage, type ServerMessage } from '../../shared/src/protocol.js';
 import { emptyStats, updateStats } from '../../shared/src/scoring.js';
 import { SEATS, type PlayerStats, type Seat, type Seats, type SeatView } from '../../shared/src/types.js';
@@ -7,6 +8,8 @@ import { chooseClash, chooseMove } from './botAI.js';
 import { GameSession } from './gameSession.js';
 
 export interface RoomOptions {
+  turnTimeoutMs?: number;
+  noPlayTimeoutMs?: number;
   clashRevealMs?: number;
   botDelayMs?: number;
   idleRoomMs?: number;
@@ -26,6 +29,7 @@ interface Room {
   host: Seat;
   seats: Seats<Player | null>;
   game: GameSession;
+  turn?: { seat: Seat; deadlineAt: number; durationMs: number; canBeat: boolean; timer?: NodeJS.Timeout };
   action?: { timer: NodeJS.Timeout; seat: Seat | null };
   idle?: NodeJS.Timeout;
 }
@@ -58,6 +62,8 @@ function move(room: Room, seat: Seat, msg: Extract<ClientMessage, { type: 'play_
   const { game } = room;
   if (msg.type === 'pass_turn') game.passTurn(seat);
   else game.playCards(seat, msg.cardIds, msg.preferredType);
+  clearTimeout(room.turn?.timer);
+  delete room.turn;
 
   // Only a successful move can end a round. Reconnects and broadcasts never award points.
   const result = game.roundResult;
@@ -91,6 +97,10 @@ export class RoomManager {
       }
       switch (msg.type) {
         case 'leave_room':
+          if (room.turn?.seat === seat) {
+            clearTimeout(room.turn.timer);
+            delete room.turn;
+          }
           this.connections.delete(socket);
           room.seats[seat] = betweenRounds(room) ? null : bot(seat);
           if (room.host === seat) {
@@ -128,6 +138,10 @@ export class RoomManager {
           break;
         case 'play_cards':
         case 'pass_turn':
+          if (room.turn?.seat === seat && Date.now() >= room.turn.deadlineAt) {
+            this.publish(room);
+            throw new Error('出牌已超时');
+          }
           move(room, seat, msg);
           break;
         case 'send_emote': {
@@ -212,6 +226,11 @@ export class RoomManager {
 
   private publish(room: Room) {
     const { game } = room;
+    if (room.turn && !room.seats[room.turn.seat]?.socket) {
+      // Pause callbacks, not the deadline, even when the entire table disconnects.
+      clearTimeout(room.turn.timer);
+      delete room.turn.timer;
+    }
     const online = SEATS.find(s => room.seats[s]?.socket);
     if (online === undefined) {
       clearTimeout(room.action?.timer);
@@ -222,6 +241,15 @@ export class RoomManager {
     if (automated(room.seats[room.host])) room.host = online;
     clearTimeout(room.idle);
     delete room.idle;
+    // Also settle overdue turns synchronously on reconnect or a late frame.
+    if (room.turn && room.seats[room.turn.seat]?.socket && room.turn.deadlineAt <= Date.now()) {
+      const { seat } = room.turn;
+      const view = game.view(seat);
+      move(room, seat, view.trick ? { type: 'pass_turn' } : chooseMove(view, seat));
+    }
+    const serverNow = Date.now();
+    const turn = this.onlineTurn(room, serverNow);
+    const turnTimer = turn && { seat: turn.seat, deadlineAt: turn.deadlineAt, durationMs: turn.durationMs, serverNow };
     for (const mySeat of SEATS) {
       const recipient = room.seats[mySeat];
       if (!recipient?.socket) continue;
@@ -237,9 +265,36 @@ export class RoomManager {
       }
       const scoreboard = seats.flatMap(p => p ? [{ seat: p.seat, nickname: p.nickname, ...p.stats }] : [])
         .sort((a, b) => b.totalPoints - a.totalPoints);
-      send(recipient.socket, { type: 'room_state', state: { ...view, roomCode: room.code, hostSeat: room.host, mySeat, seats, scoreboard } });
+      const myCanBeat = turn?.seat !== mySeat || turn.canBeat;
+      send(recipient.socket, { type: 'room_state', state: {
+        ...view, roomCode: room.code, hostSeat: room.host, mySeat, seats, scoreboard, turnTimer, myCanBeat,
+      } });
     }
     this.schedule(room);
+  }
+
+  private onlineTurn(room: Room, now: number) {
+    const { game } = room;
+    const seat = game.currentSeat;
+    if (game.phase !== 'playing' || seat === null || !room.seats[seat]?.socket) return null;
+    if (!room.turn) {
+      const { myHand, trick } = game.view(seat);
+      const canBeat = !trick || findBeatingPlays(myHand, trick.pattern, 1).length > 0;
+      const durationMs = canBeat ? this.options.turnTimeoutMs ?? 30_000 : this.options.noPlayTimeoutMs ?? 10_000;
+      room.turn = { seat, canBeat, durationMs, deadlineAt: now + durationMs };
+    }
+    const turn = room.turn;
+    turn.timer ??= setTimeout(() => {
+      if (room.turn !== turn) return;
+      delete turn.timer;
+      const wakeAt = Date.now();
+      if (wakeAt < turn.deadlineAt) {
+        this.onlineTurn(room, wakeAt);
+        return;
+      }
+      this.publish(room);
+    }, turn.deadlineAt - Date.now());
+    return turn;
   }
 
   private schedule(room: Room) {
@@ -267,6 +322,7 @@ export class RoomManager {
 
   private remove(room: Room) {
     for (const p of room.seats) clearTimeout(p?.grace);
+    clearTimeout(room.turn?.timer);
     clearTimeout(room.action?.timer);
     clearTimeout(room.idle);
     this.rooms.delete(room.code);

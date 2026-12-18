@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { WebSocket } from 'ws';
+import * as deck from '../../shared/src/deck.js';
 import { EMOTES, type ClientMessage, type ServerMessage } from '../../shared/src/protocol.js';
 import { RoomManager } from '../src/roomManager.js';
 
@@ -172,4 +173,123 @@ it('reveals for 3500 ms, settles once, starts on unanimous readiness', () => {
   for (const p of players) p.send({ type: 'set_ready', ready: true });
   expect(newcomer.state).toMatchObject({ phase: 'clash', roundNumber: 2 });
   expect(newcomer.state.myHand).toHaveLength(27);
+});
+
+function playing() {
+  // Seat 0 holds both jokers and wins the clash; seat 1 can cover a three but not a rocket.
+  const cards = deck.createDeck();
+  [cards[4], cards[53]] = [cards[53], cards[4]];
+  const shuffle = vi.spyOn(deck, 'shuffleDeck').mockReturnValueOnce(cards);
+  const players = table(4);
+  players[0].send({ type: 'start_game' });
+  shuffle.mockRestore();
+  ['0-C-15', '0-D-5', '0-H-5', '0-S-5'].forEach((cardId, s) => players[s].send({ type: 'submit_clash', cardId }));
+  expect(players[0].state.turnTimer).toBeNull();
+  vi.advanceTimersByTime(3500);
+  expect(players[0].state.currentSeat).toBe(0);
+  return players;
+}
+
+it('shares the initial deadline and leads legally on expiry even after a rejected action', () => {
+  const players = playing();
+  const [first] = players;
+  const serverNow = Date.now();
+  for (const p of players) {
+    expect(p.state.turnTimer).toEqual({ seat: 0, serverNow, durationMs: 30_000, deadlineAt: serverNow + 30_000 });
+    expect(p.state.myCanBeat).toBe(true);
+  }
+  vi.advanceTimersByTime(29_999);
+  first.send({ type: 'pass_turn' });
+  expect(first.last.type).toBe('error');
+  expect(first.state.currentSeat).toBe(0);
+  vi.advanceTimersByTime(1);
+  expect(first.state.trick?.seat).toBe(0);
+  expect(first.state.myHand.length).toBeLessThan(26);
+  expect(first.state.currentSeat).toBe(1);
+});
+
+it('reschedules an early wake without broadcasting or extending the deadline', () => {
+  const [first] = playing();
+  const count = first.frames.length;
+  vi.setSystemTime(Date.now() - 1);
+  vi.advanceTimersByTime(30_000);
+  expect(first.frames).toHaveLength(count);
+  vi.advanceTimersByTime(1);
+  expect(first.frames).toHaveLength(count + 1);
+  expect(first.state.currentSeat).toBe(1);
+});
+
+it.each([
+  { cardIds: ['0-C-3'], canBeat: true, durationMs: 30_000 },
+  { cardIds: ['0-SJ-16', '0-BJ-17'], canBeat: false, durationMs: 10_000 },
+])('passes after $durationMs ms and only shows the follower their ability to beat', ({cardIds, canBeat, durationMs}) => {
+  const players = playing();
+  const [first, second] = players;
+  first.send({ type: 'play_cards', cardIds });
+  for (const p of players) {
+    expect(p.state.turnTimer).toMatchObject({ seat: 1, durationMs });
+    expect(p.state.myCanBeat).toBe(p === second ? canBeat : true);
+  }
+  vi.advanceTimersByTime(durationMs - 1);
+  expect(first.state.currentSeat).toBe(1);
+  vi.advanceTimersByTime(1);
+  expect(first.state.trick?.passes).toEqual([1]);
+  expect(first.state.currentSeat).toBe(2);
+});
+
+it('cancels on valid moves and gives the returning leader a fresh configured deadline', () => {
+  manager = new RoomManager({ turnTimeoutMs: 200, noPlayTimeoutMs: 40 });
+  const [first, second, third, fourth] = playing();
+  vi.advanceTimersByTime(190);
+  first.send({ type: 'play_cards', cardIds: ['0-SJ-16', '0-BJ-17'] });
+  expect(first.state.turnTimer?.durationMs).toBe(40);
+  vi.advanceTimersByTime(10);
+  expect(first.state.currentSeat).toBe(1);
+  for (const p of [second, third, fourth]) p.send({ type: 'pass_turn' });
+  expect(first.state.turnTimer).toMatchObject({ seat: 0, durationMs: 200, deadlineAt: Date.now() + 200 });
+  expect(vi.getTimerCount()).toBe(1);
+  first.send({ type: 'leave_room' });
+  expect(second.state.turnTimer).toBeNull();
+  vi.advanceTimersByTime(200);
+  expect(second.state.currentSeat).toBe(0);
+  manager.close();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it('does not renew on replacement, other seats disconnecting, or reconnecting during grace', () => {
+  const [first, second] = playing();
+  const deadlineAt = first.state.turnTimer!.deadlineAt;
+  vi.advanceTimersByTime(8_000);
+  second.disconnect();
+  expect(first.state.turnTimer).toMatchObject({ deadlineAt, serverNow: Date.now() });
+  resume(second);
+  const replacement = resume(first);
+  expect(replacement.state.turnTimer?.deadlineAt).toBe(deadlineAt);
+  replacement.disconnect();
+  vi.advanceTimersByTime(21_999);
+  const back = resume(replacement);
+  expect(back.state.turnTimer).toMatchObject({ deadlineAt, serverNow: Date.now() });
+  vi.advanceTimersByTime(1);
+  expect(back.state.currentSeat).toBe(1);
+});
+
+it('applies an expired pass before broadcasting to the first reconnect after everyone left', () => {
+  const players = playing();
+  players[0].send({ type: 'play_cards', cardIds: ['0-SJ-16', '0-BJ-17'] });
+  for (const p of players) p.disconnect();
+  vi.advanceTimersByTime(11_000);
+  const back = resume(players[1]);
+  expect(back.state.trick?.passes).toEqual([1]);
+  expect(back.state.currentSeat).toBe(2);
+  expect(back.state.turnTimer).toBeNull();
+});
+
+it('rejects a late play even if the timer callback has not run yet', () => {
+  const [first, second] = playing();
+  first.send({ type: 'play_cards', cardIds: ['0-C-3'] });
+  vi.setSystemTime(second.state.turnTimer!.deadlineAt);
+  second.send({ type: 'play_cards', cardIds: ['0-D-6'] });
+  expect(second.last.type).toBe('error');
+  expect(second.state.trick?.passes).toEqual([1]);
+  expect(second.state.currentSeat).toBe(2);
 });

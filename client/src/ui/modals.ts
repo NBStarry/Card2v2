@@ -46,7 +46,7 @@ export function renderRulesModal(): string {
 
         <section class="rule-card">
           <h3>三、逆时针出牌、下家顺延与叠加积分</h3>
-          <p class="rule-note">按逆时针轮流出牌；某人出完最后一张且其余所有未出完玩家皆不出时，由<strong>该玩家逆时针方向的下一位未出完玩家</strong>获得自由出牌权。一二位次同队立刻按完胜结算。</p>
+          <p class="rule-note">按逆时针轮流出牌（思考限时 <strong>30 秒</strong>；手牌无更大牌时缩短为 <strong>10 秒</strong>，超时自动过牌或领出）。某人出完最后一张且其余所有未出完玩家皆不出时，由<strong>该玩家逆时针方向的下一位未出完玩家</strong>获得自由出牌权。一二位次同队立刻按完胜结算。</p>
           <table class="score-ref-table">
             <thead>
               <tr><th>赛果</th><th>一位次</th><th>二位次</th><th>三位次</th><th>四位次</th></tr>
