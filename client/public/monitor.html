@@ -1,0 +1,485 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="robots" content="noindex, nofollow" />
+    <title>服务状态监控</title>
+    <style>
+      *, *::before, *::after {
+        box-sizing: border-box;
+      }
+
+      :root {
+        color-scheme: dark;
+        --bg-top: #0b1217;
+        --bg-bottom: #060a0e;
+        --card: rgba(18, 27, 34, 0.88);
+        --card-soft: rgba(255, 255, 255, 0.03);
+        --border: rgba(255, 255, 255, 0.09);
+        --text: #f2f5f8;
+        --muted: #8ea0ad;
+        --accent: #d6b26e;
+        --ok: #4ade80;
+        --warn: #fbbf24;
+        --danger: #f87171;
+      }
+
+      html, body {
+        margin: 0;
+        padding: 0;
+        min-height: 100dvh;
+        font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
+        color: var(--text);
+        background:
+          radial-gradient(620px 380px at 18% 0%, rgba(74, 222, 128, 0.08), transparent 72%),
+          radial-gradient(560px 360px at 85% 15%, rgba(214, 178, 110, 0.09), transparent 72%),
+          linear-gradient(180deg, var(--bg-top) 0%, var(--bg-bottom) 100%);
+        -webkit-font-smoothing: antialiased;
+      }
+
+      .wrap {
+        max-width: 760px;
+        margin: 0 auto;
+        padding: 20px 16px 36px;
+      }
+
+      .top-bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        margin-bottom: 18px;
+        flex-wrap: wrap;
+      }
+
+      .title-group {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+
+      .pulse-dot {
+        width: 10px;
+        height: 10px;
+        border-radius: 50%;
+        background: var(--ok);
+        box-shadow: 0 0 0 0 rgba(74, 222, 128, 0.55);
+        animation: pulse 2.2s infinite;
+        flex-shrink: 0;
+      }
+
+      .pulse-dot.offline {
+        background: var(--danger);
+        animation: none;
+      }
+
+      @keyframes pulse {
+        0% { box-shadow: 0 0 0 0 rgba(74, 222, 128, 0.5); }
+        70% { box-shadow: 0 0 0 8px rgba(74, 222, 128, 0); }
+        100% { box-shadow: 0 0 0 0 rgba(74, 222, 128, 0); }
+      }
+
+      h1 {
+        margin: 0;
+        font-size: 20px;
+        font-weight: 650;
+      }
+
+      .actions {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+
+      .btn {
+        height: 34px;
+        padding: 0 13px;
+        border-radius: 10px;
+        border: 1px solid var(--border);
+        background: var(--card);
+        color: var(--text);
+        font-size: 13px;
+        cursor: pointer;
+        text-decoration: none;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        transition: border-color 0.15s ease, background 0.15s ease;
+      }
+
+      .btn:hover {
+        border-color: rgba(214, 178, 110, 0.5);
+        background: rgba(255, 255, 255, 0.08);
+      }
+
+      .status-line {
+        font-size: 12.5px;
+        color: var(--muted);
+        margin-bottom: 16px;
+        display: flex;
+        justify-content: space-between;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 12px;
+        margin-bottom: 16px;
+      }
+
+      @media (min-width: 600px) {
+        .grid {
+          grid-template-columns: repeat(4, minmax(0, 1fr));
+        }
+      }
+
+      .metric {
+        padding: 15px 14px;
+        border-radius: 14px;
+        background: var(--card);
+        border: 1px solid var(--border);
+      }
+
+      .metric-label {
+        font-size: 12px;
+        color: var(--muted);
+        margin-bottom: 6px;
+      }
+
+      .metric-value {
+        font-size: 24px;
+        font-weight: 700;
+        letter-spacing: -0.01em;
+        font-variant-numeric: tabular-nums;
+      }
+
+      .metric-sub {
+        margin-top: 4px;
+        font-size: 11.5px;
+        color: var(--muted);
+      }
+
+      .panel {
+        border-radius: 16px;
+        background: var(--card);
+        border: 1px solid var(--border);
+        padding: 16px;
+        margin-bottom: 14px;
+      }
+
+      .panel-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin-bottom: 12px;
+      }
+
+      .panel-title {
+        font-size: 14.5px;
+        font-weight: 620;
+      }
+
+      .pill {
+        font-size: 11.5px;
+        padding: 3px 9px;
+        border-radius: 999px;
+        background: rgba(74, 222, 128, 0.14);
+        color: var(--ok);
+        border: 1px solid rgba(74, 222, 128, 0.25);
+      }
+
+      .pill.warn {
+        background: rgba(251, 191, 36, 0.14);
+        color: var(--warn);
+        border-color: rgba(251, 191, 36, 0.28);
+      }
+
+      .pill.danger {
+        background: rgba(248, 113, 113, 0.15);
+        color: var(--danger);
+        border-color: rgba(248, 113, 113, 0.28);
+      }
+
+      .room-list {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+
+      .room-card {
+        padding: 12px 13px;
+        border-radius: 12px;
+        background: var(--card-soft);
+        border: 1px solid rgba(255, 255, 255, 0.06);
+      }
+
+      .room-top {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        margin-bottom: 6px;
+      }
+
+      .room-code {
+        font-size: 15px;
+        font-weight: 680;
+        color: var(--accent);
+        font-variant-numeric: tabular-nums;
+      }
+
+      .room-meta {
+        font-size: 12.5px;
+        color: var(--muted);
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px;
+      }
+
+      .empty {
+        text-align: center;
+        padding: 24px 12px;
+        color: var(--muted);
+        font-size: 13.5px;
+      }
+
+      .sec-grid {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 10px;
+      }
+
+      .sec-item {
+        padding: 10px 10px;
+        border-radius: 11px;
+        background: var(--card-soft);
+        border: 1px solid rgba(255, 255, 255, 0.05);
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+      }
+
+      .sec-label {
+        font-size: 11.5px;
+        color: var(--muted);
+        margin-bottom: 4px;
+      }
+
+      .sec-val {
+        font-size: 17px;
+        font-weight: 650;
+        font-variant-numeric: tabular-nums;
+      }
+
+      .err-banner {
+        display: none;
+        margin-bottom: 14px;
+        padding: 11px 14px;
+        border-radius: 12px;
+        background: rgba(248, 113, 113, 0.14);
+        border: 1px solid rgba(248, 113, 113, 0.3);
+        color: #fecaca;
+        font-size: 13px;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <header class="top-bar">
+        <div class="title-group">
+          <span id="status-dot" class="pulse-dot"></span>
+          <h1>实时房间与安全监控</h1>
+        </div>
+        <div class="actions">
+          <button id="refresh-btn" class="btn" type="button">立即刷新</button>
+          <a class="btn" href="/">返回游戏</a>
+        </div>
+      </header>
+
+      <div class="status-line">
+        <span id="sync-text">正在连接监控接口...</span>
+        <span id="uptime-text">运行时长 --</span>
+      </div>
+
+      <div id="err-banner" class="err-banner"></div>
+
+      <section class="grid">
+        <div class="metric">
+          <div class="metric-label">当前房间数</div>
+          <div id="m-rooms" class="metric-value">--</div>
+          <div id="m-rooms-cap" class="metric-sub">上限 --</div>
+        </div>
+        <div class="metric">
+          <div class="metric-label">在线真人</div>
+          <div id="m-humans" class="metric-value">--</div>
+          <div id="m-bots" class="metric-sub">AI 补位 --</div>
+        </div>
+        <div class="metric">
+          <div class="metric-label">活跃连接</div>
+          <div id="m-ws" class="metric-value">--</div>
+          <div class="metric-sub">WebSocket</div>
+        </div>
+        <div class="metric">
+          <div class="metric-label">内存占用</div>
+          <div id="m-mem" class="metric-value">--</div>
+          <div class="metric-sub">Node 进程 RSS</div>
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <span class="panel-title">活跃房间列表</span>
+          <span id="rooms-badge" class="pill">安静待机</span>
+        </div>
+        <div id="room-list" class="room-list">
+          <div class="empty">正在读取房间列表...</div>
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <span class="panel-title">暗号门禁防护</span>
+          <span id="gate-badge" class="pill">检查中</span>
+        </div>
+        <div class="sec-grid">
+          <div class="sec-item">
+            <div class="sec-label">近 10 分错密</div>
+            <div id="g-recent" class="sec-val">--</div>
+          </div>
+          <div class="sec-item">
+            <div class="sec-label">累计拦截次数</div>
+            <div id="g-total" class="sec-val">--</div>
+          </div>
+          <div class="sec-item">
+            <div class="sec-label">当前限流 IP</div>
+            <div id="g-blocked" class="sec-val">--</div>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <script>
+      (function () {
+        var phaseMap = {
+          lobby: "大厅组队中",
+          clash: "开局拼点中",
+          playing: "对局进行中",
+          round_over: "本局已结算"
+        };
+
+        function $(id) { return document.getElementById(id); }
+
+        function fmtDuration(sec) {
+          var s = Math.max(0, Math.floor(sec || 0));
+          var d = Math.floor(s / 86400);
+          var h = Math.floor((s % 86400) / 3600);
+          var m = Math.floor((s % 3600) / 60);
+          if (d > 0) return d + " 天 " + h + " 小时 " + m + " 分";
+          if (h > 0) return h + " 小时 " + m + " 分";
+          if (m > 0) return m + " 分 " + (s % 60) + " 秒";
+          return s + " 秒";
+        }
+
+        function escapeHtml(str) {
+          return String(str)
+            .replace(/&/g, "&amp;")
+            .replace(/</g, "&lt;")
+            .replace(/>/g, "&gt;")
+            .replace(/"/g, "&quot;");
+        }
+
+        function render(data) {
+          $("status-dot").classList.remove("offline");
+          $("err-banner").style.display = "none";
+
+          var nowStr = new Date(data.now || Date.now()).toLocaleTimeString("zh-CN", { hour12: false });
+          $("sync-text").textContent = "每 5 秒自动刷新 · 上次同步 " + nowStr;
+          $("uptime-text").textContent = "已稳定运行 " + fmtDuration(data.uptimeSec);
+
+          $("m-rooms").textContent = String(data.roomCount);
+          $("m-rooms-cap").textContent = "安全上限 " + data.maxRooms + " 间";
+          $("m-humans").textContent = String(data.humanPlayers);
+          $("m-bots").textContent = "AI 补位 " + data.botPlayers + " 席";
+          $("m-ws").textContent = String(data.wsConnections);
+          $("m-mem").textContent = data.memoryMb + " MB";
+
+          var roomsBadge = $("rooms-badge");
+          if (data.roomCount === 0) {
+            roomsBadge.textContent = "0 间 · 安静待机";
+            roomsBadge.className = "pill";
+          } else {
+            roomsBadge.textContent = data.roomCount + " 间活跃中";
+            roomsBadge.className = data.roomCount >= data.maxRooms ? "pill danger" : "pill warn";
+          }
+
+          var listEl = $("room-list");
+          if (!data.rooms || data.rooms.length === 0) {
+            listEl.innerHTML = '<div class="empty">当前暂无活跃房间，服务安静待机中</div>';
+          } else {
+            listEl.innerHTML = data.rooms.map(function (r) {
+              var phaseText = phaseMap[r.phase] || r.phase;
+              var names = (r.players && r.players.length) ? r.players.map(escapeHtml).join(" · ") : "暂无玩家";
+              return (
+                '<div class="room-card">' +
+                  '<div class="room-top">' +
+                    '<span class="room-code">房间 #' + escapeHtml(r.code) + "</span>" +
+                    '<span class="pill ' + (r.phase === "playing" ? "warn" : "") + '">' + escapeHtml(phaseText) + (r.round > 0 ? " · 第 " + r.round + " 局" : "") + "</span>" +
+                  "</div>" +
+                  '<div class="room-meta">' +
+                    "<span>真人在线 " + r.onlineHumans + "/" + r.humans + "</span>" +
+                    "<span>AI " + r.bots + "</span>" +
+                    "<span>成员：" + names + "</span>" +
+                  "</div>" +
+                "</div>"
+              );
+            }).join("");
+          }
+
+          var gate = data.gate || {};
+          var gateBadge = $("gate-badge");
+          if (!gate.enabled) {
+            gateBadge.textContent = "门禁未启用";
+            gateBadge.className = "pill warn";
+          } else if (gate.blockedIps > 0) {
+            gateBadge.textContent = "已启用 · 正在拦截异常 IP";
+            gateBadge.className = "pill danger";
+          } else {
+            gateBadge.textContent = "暗号门禁已开启";
+            gateBadge.className = "pill";
+          }
+
+          $("g-recent").textContent = String(gate.recentFailures || 0);
+          $("g-total").textContent = String(gate.failedTotal || 0);
+          $("g-blocked").textContent = String(gate.blockedIps || 0);
+        }
+
+        function poll() {
+          fetch("/api/status", { credentials: "same-origin", cache: "no-store" })
+            .then(function (res) {
+              if (res.status === 401) {
+                window.location.reload();
+                return null;
+              }
+              if (!res.ok) throw new Error("HTTP " + res.status);
+              return res.json();
+            })
+            .then(function (data) {
+              if (data) render(data);
+            })
+            .catch(function (err) {
+              $("status-dot").classList.add("offline");
+              $("err-banner").textContent = "拉取状态失败：" + (err && err.message ? err.message : "网络异常");
+              $("err-banner").style.display = "block";
+            });
+        }
+
+        $("refresh-btn").addEventListener("click", poll);
+        poll();
+        setInterval(poll, 5000);
+      })();
+    </script>
+  </body>
+</html>

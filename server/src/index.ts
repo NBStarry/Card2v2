@@ -1,5 +1,5 @@
-import { createReadStream } from "node:fs";
-import { realpath, stat } from "node:fs/promises";
+import { constants, createReadStream } from "node:fs";
+import { open, realpath, stat } from "node:fs/promises";
 import { createServer, type Server, type ServerResponse } from "node:http";
 import { extname, join, resolve, sep } from "node:path";
 import { pipeline } from "node:stream/promises";
@@ -7,6 +7,7 @@ import { pathToFileURL } from "node:url";
 import { WebSocket, WebSocketServer } from "ws";
 import { isClientMessage, type ServerMessage } from "../../shared/src/protocol.js";
 import { RoomManager, type RoomOptions } from "./roomManager.js";
+import { AccessGate, resolveAccessPasscode } from "./accessGate.js";
 
 const mime: Record<string, string> = {
   ".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
@@ -44,26 +45,73 @@ async function serveFile(dir: string, path: string, head: boolean, res: ServerRe
   }
 }
 
-export function createGameServer({ staticDir = resolve("dist/client"), ...options }: RoomOptions & { staticDir?: string } = {}): Server {
+async function serveGate(dir: string, head: boolean, res: ServerResponse) {
+  res.setHeader("Content-Type", "text/html; charset=utf-8");
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  if (head) return res.end();
+  try {
+    const file = await open(join(dir, "gate.html"), constants.O_RDONLY | constants.O_NOFOLLOW);
+    try {
+      res.end(await file.readFile());
+    } finally {
+      await file.close();
+    }
+  } catch {
+    if (!res.writableEnded) res.end("<!doctype html><meta charset=utf-8><title>好友入口</title>仅限受邀好友访问");
+  }
+}
+
+type ServerOptions = RoomOptions & { staticDir?: string; accessPasscode?: string; gateNow?: () => number };
+
+export function createGameServer({ staticDir = resolve("dist/client"), accessPasscode, gateNow, ...options }: ServerOptions = {}): Server {
+  const passcode = accessPasscode?.trim();
+  const gate = passcode ? new AccessGate(passcode, gateNow) : null;
   const rooms = new RoomManager(options);
+  const clock = gateNow ?? Date.now;
+  const startedAt = clock();
   const server = createServer((req, res) => {
     const path = (req.url ?? "").split("?", 1)[0] ?? "";
-    if (req.method !== "GET" && req.method !== "HEAD") {
-      res.writeHead(405, { Allow: "GET, HEAD" }).end();
+    const head = req.method === "HEAD";
+    if (gate) {
+      res.setHeader("Cache-Control", "no-store");
+      res.setHeader("X-Robots-Tag", "noindex, nofollow");
+    }
+    if (path === "/api/gate" && req.method === "POST") {
+      res.setHeader("Cache-Control", "no-store");
+      res.setHeader("Content-Type", "application/json");
+      if (gate) gate.login(req, res);
+      else res.end(JSON.stringify({ ok: true }));
+    } else if (req.method !== "GET" && req.method !== "HEAD") {
+      res.writeHead(405, { Allow: path === "/api/gate" ? "GET, HEAD, POST" : "GET, HEAD" }).end();
     } else if (path === "/health") {
       res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ ok: true }));
+    } else if (gate && !gate.allows(req)) {
+      if (["/", "/index.html", "/monitor", "/monitor.html"].includes(path)) void serveGate(staticDir, head, res);
+      else res.writeHead(401).end();
+    } else if (path === "/api/status") {
+      res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+      if (head) return res.end();
+      const now = clock();
+      res.end(JSON.stringify({
+        ok: true, now, uptimeSec: Math.floor((now - startedAt) / 1000),
+        memoryMb: Math.round(process.memoryUsage().rss / 1048576), wsConnections: ws.clients.size,
+        ...rooms.getStatusSnapshot(),
+        gate: gate?.getStats() ?? { enabled: false, failedTotal: 0, recentFailures: 0, blockedIps: 0 },
+      }));
     } else if (path === "/ws") {
       res.writeHead(426, { Upgrade: "websocket" }).end();
     } else {
-      void serveFile(staticDir, path, req.method === "HEAD", res);
+      void serveFile(staticDir, path === "/monitor" ? "/monitor.html" : path, head, res);
     }
   });
 
   const ws = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 });
   server.on("upgrade", (req, socket, head) => {
-    if ((req.url ?? "").split("?", 1)[0] !== "/ws") {
+    const isWS = (req.url ?? "").split("?", 1)[0] === "/ws";
+    if (!isWS || (gate && !gate.allows(req))) {
       socket.once("error", () => socket.destroy());
-      socket.end("HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+      const status = isWS ? "401 Unauthorized" : "404 Not Found";
+      socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
       return;
     }
     ws.handleUpgrade(req, socket, head, (client) => {
@@ -95,7 +143,7 @@ export function createGameServer({ staticDir = resolve("dist/client"), ...option
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const server = createGameServer();
+  const server = createGameServer({ accessPasscode: resolveAccessPasscode(process.env) });
   server.listen(Number(process.env.PORT || 3000), () => {
     const address = server.address();
     if (address && typeof address !== "string") console.log(`Card2v2 listening on port ${address.port}`);

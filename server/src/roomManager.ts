@@ -8,6 +8,7 @@ import { chooseClash, chooseMove } from './botAI.js';
 import { GameSession } from './gameSession.js';
 
 export interface RoomOptions {
+  maxRooms?: number;
   turnTimeoutMs?: number;
   noPlayTimeoutMs?: number;
   clashRevealMs?: number;
@@ -80,6 +81,28 @@ export class RoomManager {
   private readonly connections = new Map<WebSocket, Room>();
 
   constructor(private readonly options: RoomOptions = {}) {}
+
+  private get maxRooms() {
+    return this.options.maxRooms ?? 20;
+  }
+
+  getStatusSnapshot() {
+    let humanPlayers = 0;
+    let botPlayers = 0;
+    const rooms = Array.from(this.rooms.values(), ({ code, game, seats }) => {
+      const seated = seats.filter(p => p !== null);
+      const humans = seated.filter(p => p.token !== null).length;
+      const bots = seated.length - humans;
+      humanPlayers += humans;
+      botPlayers += bots;
+      return {
+        code, phase: game.phase, round: game.roundNumber, humans, bots,
+        onlineHumans: seated.filter(p => p.token !== null && p.socket?.readyState === WebSocket.OPEN).length,
+        players: seated.map(p => p.nickname),
+      };
+    });
+    return { roomCount: this.rooms.size, maxRooms: this.maxRooms, humanPlayers, botPlayers, rooms };
+  }
 
   handle(socket: WebSocket, msg: ClientMessage): void {
     if (socket.readyState !== WebSocket.OPEN) return;
@@ -161,6 +184,7 @@ export class RoomManager {
   }
 
   private create(): Room {
+    if (this.rooms.size >= this.maxRooms) throw new Error('当前房间已达上限，请稍后再试');
     for (let attempt = 0; attempt < 100; attempt++) {
       const code = String(randomInt(100000, 1000000));
       if (this.rooms.has(code)) continue;
